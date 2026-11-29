@@ -1,0 +1,223 @@
+name: Build Saurmandal Launcher
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Project banao
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          mkdir -p app/src/main/java/com/rutvik/saurmandal app/src/main/assets
+          curl -sL https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js -o app/src/main/assets/three.min.js
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'Saurmandal'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          echo "org.gradle.jvmargs=-Xmx2g" >> gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.rutvik.saurmandal'
+            compileSdk 34
+            defaultConfig { applicationId 'com.rutvik.saurmandal'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
+            <application android:label="Saurmandal" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true" android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/rutvik/saurmandal/MainActivity.java <<'EOF'
+          package com.rutvik.saurmandal;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
+          import android.os.Bundle;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import java.io.ByteArrayOutputStream;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          public class MainActivity extends Activity {
+            WebView w;
+            int last = -1;
+            public class Bridge {
+              @JavascriptInterface public void apps() { load(); }
+              @JavascriptInterface public void open(String p) {
+                Intent i = getPackageManager().getLaunchIntentForPackage(p);
+                if (i != null) startActivity(i);
+              }
+            }
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              w = new WebView(this);
+              w.setBackgroundColor(Color.BLACK);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setAllowFileAccess(true);
+              w.addJavascriptInterface(new Bridge(), "Android");
+              setContentView(w);
+              w.loadUrl("file:///android_asset/index.html");
+            }
+            @Override protected void onResume() {
+              super.onResume();
+              if (last != -1) {
+                Intent i = new Intent(Intent.ACTION_MAIN);
+                i.addCategory(Intent.CATEGORY_LAUNCHER);
+                if (getPackageManager().queryIntentActivities(i, 0).size() != last) load();
+              }
+            }
+            @Override public void onBackPressed() { }
+            String icon(Drawable d) {
+              Bitmap bm = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888);
+              d.setBounds(0, 0, 72, 72);
+              d.draw(new Canvas(bm));
+              ByteArrayOutputStream bo = new ByteArrayOutputStream();
+              bm.compress(Bitmap.CompressFormat.PNG, 100, bo);
+              return Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+            }
+            void load() {
+              new Thread(() -> {
+                try {
+                  PackageManager pm = getPackageManager();
+                  Intent i = new Intent(Intent.ACTION_MAIN);
+                  i.addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> l = pm.queryIntentActivities(i, 0);
+                  last = l.size();
+                  JSONArray a = new JSONArray();
+                  Set<String> seen = new HashSet<>();
+                  for (ResolveInfo r : l) {
+                    String p = r.activityInfo.packageName;
+                    if (p.equals(getPackageName()) || !seen.add(p)) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("n", r.loadLabel(pm).toString());
+                    o.put("p", p);
+                    o.put("i", icon(r.loadIcon(pm)));
+                    a.put(o);
+                  }
+                  final String js = "window.onApps(" + JSONObject.quote(a.toString()) + ")";
+                  runOnUiThread(() -> w.evaluateJavascript(js, null));
+                } catch (Exception e) { }
+              }).start();
+            }
+          }
+          EOF
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+          <style>html,body{margin:0;height:100%;background:#04030c;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}#n{position:fixed;left:0;right:0;bottom:70px;text-align:center;color:#f3efe6;font:600 20px sans-serif;pointer-events:none}</style></head>
+          <body><div id="n"></div><script src="three.min.js"></script><script>
+          (function(){
+          var W=innerWidth,H=innerHeight;
+          var R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(W,H);document.body.prepend(R.domElement);
+          var S=new THREE.Scene();S.background=new THREE.Color(0x04030c);
+          var C=new THREE.PerspectiveCamera(50,W/H,.1,300);
+          var root=new THREE.Group();S.add(root);root.rotation.x=.45;
+          var BH=new THREE.Group();S.add(BH);
+          function cam(){C.position.set(0,W<H?13:9,W<H?26:20);C.lookAt(0,0,0);C.aspect=W/H;C.updateProjectionMatrix();if(W<H)BH.position.set(-5,9,-24);else BH.position.set(-17,6,-22)}
+          cam();
+          var sp=[];for(var i=0;i<1000;i++){var v=new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize().multiplyScalar(70+Math.random()*70);sp.push(v.x,v.y,v.z)}
+          var sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(sp,3));
+          S.add(new THREE.Points(sg,new THREE.PointsMaterial({color:0xffffff,size:.4})));
+          S.add(new THREE.AmbientLight(0x404060,.8));root.add(new THREE.PointLight(0xffd9a0,2.2,0,1.2));
+          function glow(col,s){var c=document.createElement('canvas');c.width=c.height=128;var x=c.getContext('2d');var g=x.createRadialGradient(64,64,0,64,64,64);g.addColorStop(0,col);g.addColorStop(.4,col.replace(',1)',',.3)'));g.addColorStop(1,'rgba(0,0,0,0)');x.fillStyle=g;x.fillRect(0,0,128,128);
+          var p=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}));p.scale.set(s,s,1);return p}
+          var sun=new THREE.Mesh(new THREE.SphereGeometry(2.1,40,40),new THREE.MeshBasicMaterial({color:0xffa726}));root.add(sun);sun.add(glow('rgba(255,170,60,1)',11));
+          var pl=[{c:0x8a8a94,r:4.2,sz:.5,sp:1.6},{c:0xe6b86a,r:6,sz:.8,sp:1.2},{c:0x3b82f6,r:8,sz:.85,sp:.95,moon:1},{c:0xc1440e,r:10,sz:.7,sp:.75},{c:0xd9a066,r:12.4,sz:1.25,sp:.5},{c:0xe8d9a0,r:14.8,sz:1.05,sp:.4,ring:1},{c:0x6fd6e0,r:17,sz:.9,sp:.3}];
+          var bodies=[];
+          pl.forEach(function(a){var o=new THREE.Group();root.add(o);o.rotation.y=Math.random()*6.28;
+            var rg0=new THREE.Mesh(new THREE.RingGeometry(a.r-.02,a.r+.02,128),new THREE.MeshBasicMaterial({color:0xffffff,opacity:.12,transparent:true,side:THREE.DoubleSide}));rg0.rotation.x=Math.PI/2;root.add(rg0);
+            var p=new THREE.Mesh(new THREE.SphereGeometry(a.sz,32,32),new THREE.MeshStandardMaterial({color:a.c,roughness:.8,emissive:a.c,emissiveIntensity:.15}));p.position.x=a.r;o.add(p);
+            if(a.ring){var rg=new THREE.Mesh(new THREE.RingGeometry(a.sz*1.5,a.sz*2.3,64),new THREE.MeshBasicMaterial({color:0xd8c58a,opacity:.65,transparent:true,side:THREE.DoubleSide}));rg.rotation.x=Math.PI/2-.4;p.add(rg)}
+            var b={o:o,p:p,sp:a.sp};
+            if(a.moon){var mo=new THREE.Group();p.add(mo);var m=new THREE.Mesh(new THREE.SphereGeometry(.3,24,24),new THREE.MeshStandardMaterial({color:0xdcdcdc,roughness:1,emissive:0x555555}));m.position.x=1.7;mo.add(m);b.moon=mo}
+            bodies.push(b)});
+          // black hole
+          BH.add(new THREE.Mesh(new THREE.SphereGeometry(1.7,40,40),new THREE.MeshBasicMaterial({color:0})));BH.add(glow('rgba(255,140,40,1)',13));
+          var dc=document.createElement('canvas');dc.width=dc.height=256;var dx=dc.getContext('2d');
+          for(var i=0;i<220;i++){var rad=54+Math.random()*72,st=Math.random()*6.28,ln=.25+Math.random()*2.2;dx.strokeStyle='hsla('+(15+Math.random()*35)+',100%,'+(45+Math.random()*40)+'%,'+(.2+Math.random()*.7)+')';dx.lineWidth=1+Math.random()*3;dx.beginPath();dx.arc(128,128,rad,st,st+ln);dx.stroke()}
+          var tilt=new THREE.Group();tilt.rotation.x=.42;tilt.rotation.z=.2;BH.add(tilt);
+          var pivot=new THREE.Group();tilt.add(pivot);
+          var disk=new THREE.Mesh(new THREE.RingGeometry(2.1,5,96),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(dc),transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));disk.rotation.x=-Math.PI/2;pivot.add(disk);
+          var pv2=new THREE.Group(),pv3=new THREE.Group();tilt.add(pv2);tilt.add(pv3);
+          var t1=new THREE.Mesh(new THREE.TorusGeometry(2,.05,12,80),new THREE.MeshBasicMaterial({color:0xfff0c0,transparent:true,opacity:.9,blending:THREE.AdditiveBlending}));t1.rotation.x=Math.PI/2;pv2.add(t1);
+          var t2=new THREE.Mesh(new THREE.TorusGeometry(3.4,.04,12,80),new THREE.MeshBasicMaterial({color:0xff9a3c,transparent:true,opacity:.8,blending:THREE.AdditiveBlending}));t2.rotation.x=Math.PI/2;pv3.add(t2);
+          var lens=new THREE.Mesh(new THREE.TorusGeometry(2.25,.07,12,80),new THREE.MeshBasicMaterial({color:0xffc27a,transparent:true,opacity:.7,blending:THREE.AdditiveBlending}));BH.add(lens);
+          // asli apps
+          var drift=[],hit=[],nm=document.getElementById('n'),tm;
+          window.onApps=function(js){
+            drift.forEach(function(d){root.remove(d.o)});drift=[];hit=[];
+            JSON.parse(js).forEach(function(a){
+              var im=new Image();im.onload=function(){
+                var c=document.createElement('canvas');c.width=c.height=128;var x=c.getContext('2d');
+                x.fillStyle='rgba(12,10,30,.85)';x.beginPath();x.arc(64,64,60,0,6.283);x.fill();x.lineWidth=3;x.strokeStyle='rgba(255,255,255,.6)';x.stroke();
+                x.drawImage(im,16,16,96,96);
+                var s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true}));s.scale.set(1.35,1.35,1);s.userData={n:a.n,p:a.p};
+                var o=new THREE.Group();root.add(o);o.rotation.set((Math.random()-.5)*.5,Math.random()*6.28,(Math.random()-.5)*.5);
+                var r=5+Math.random()*14.5;s.position.set(r,0,0);o.add(s);hit.push(s);
+                drift.push({o:o,s:s,sp:.12+Math.random()*.3,ph:Math.random()*6.28})};
+              im.src='data:image/png;base64,'+a.i})};
+          // drag + tap
+          var drag=null,vy=0,el=R.domElement,rc=new THREE.Raycaster();
+          el.addEventListener('pointerdown',function(e){drag={x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY};el.setPointerCapture(e.pointerId)});
+          el.addEventListener('pointermove',function(e){if(!drag)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;root.rotation.y+=dx*.006;root.rotation.x=Math.max(.05,Math.min(1.3,root.rotation.x+dy*.004));vy=dx*.006});
+          el.addEventListener('pointerup',function(e){
+            if(drag&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<10){
+              rc.setFromCamera(new THREE.Vector2(e.clientX/W*2-1,-(e.clientY/H)*2+1),C);
+              var h=rc.intersectObjects(hit,false)[0];
+              if(h){var s=h.object;nm.textContent=s.userData.n;s.scale.set(2.6,2.6,1);setTimeout(function(){s.scale.set(1.35,1.35,1);nm.textContent=''},400);if(window.Android)Android.open(s.userData.p)}}
+            drag=null});
+          addEventListener('resize',function(){W=innerWidth;H=innerHeight;R.setSize(W,H);cam()});
+          var clk=new THREE.Clock();
+          function loop(){var dt=Math.min(clk.getDelta(),.05),T=clk.elapsedTime;
+            bodies.forEach(function(b){b.o.rotation.y+=b.sp*dt*.5;b.p.rotation.y+=dt*.6;if(b.moon)b.moon.rotation.y+=dt*2.2});
+            drift.forEach(function(d){d.o.rotation.y+=d.sp*dt;d.s.position.y=Math.sin(T*.8+d.ph)*.5});
+            sun.rotation.y+=dt*.2;pivot.rotation.y-=dt*.9;pv2.rotation.y+=dt*1.6;pv3.rotation.y-=dt*.5;
+            if(!drag){root.rotation.y+=vy;vy*=.95;root.rotation.y+=dt*.04}
+            lens.lookAt(C.position);R.render(S,C);requestAnimationFrame(loop)}
+          loop();
+          if(window.Android)Android.apps();
+          })();
+          </script></body></html>
+          EOF
+      - name: APK build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Saurmandal-Launcher-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
